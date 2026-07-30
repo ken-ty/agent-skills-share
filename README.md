@@ -36,3 +36,11 @@ npx skills add https://github.com/ken-ty/agent-skills-share/tree/<ref>/<name>
 
 各スキルディレクトリの `README.md` は共有時の自動生成物で、元の store には無い。
 `SKILL.md` が本体。
+
+<!-- managed by `agent-skills share` (do not edit) -->
+
+| スキル | 説明 |
+| --- | --- |
+| [gh-repo-metadata](./gh-repo-metadata) | GitHub リポジトリの description / topics / homepage を「エージェントが一覧から取捨選択するためのフロントマター」として整備する手順。「リポジトリの説明を整えたい」「topics を付けたい」「複数リポジトリのメタデータを一括更新したい」「AI にリポジトリを棚卸しさせたい」「どのリポジトリが○○に向いているか判定させたい」といった場面で使う。gh repo list での棚卸しから、規約に沿った値の決定、複数リポジトリへの一括反映までを扱う。 |
+
+<!-- end managed -->
