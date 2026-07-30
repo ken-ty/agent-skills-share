@@ -14,6 +14,14 @@ npx skills add https://github.com/ken-ty/agent-skills-share/tree/<ref>/<name>
 `npx skills` を使っていなくても、URL を開けばそのまま読める。手で入れるなら
 ディレクトリごと `.claude/skills/<name>/` にコピーすればよい（Claude Code の場合）。
 
+## 置いてあるスキル
+
+| スキル | 説明 |
+| --- | --- |
+| [gh-repo-metadata](./gh-repo-metadata) | GitHub リポジトリの description / topics / homepage を、エージェントが一覧から取捨選択できるフロントマターとして整える手順 |
+
+一時共有（`share-*` ブランチ）はここには載せない。渡した相手だけが URL を知っている。
+
 ## ブランチの意味
 
 | ブランチ | 意味 |
