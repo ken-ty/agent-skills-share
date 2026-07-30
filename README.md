@@ -1,0 +1,30 @@
+# agent-skills-share
+
+スキルを 1 本単位で人に渡すための公開リポジトリ。中身は
+[agent-skills](https://github.com/ken-ty/agent-skills) の store から切り出したもの。
+
+## 使い方（受け取った人向け）
+
+渡された URL をそのまま `npx skills` に渡せば入る:
+
+```bash
+npx skills add https://github.com/ken-ty/agent-skills-share/tree/<ref>/<name>
+```
+
+`npx skills` を使っていなくても、URL を開けばそのまま読める。手で入れるなら
+ディレクトリごと `.claude/skills/<name>/` にコピーすればよい（Claude Code の場合）。
+
+## ブランチの意味
+
+| ブランチ | 意味 |
+| --- | --- |
+| `main` | ずっと公開しているスキルの置き場。`tree/main/<name>` で最新が取れる |
+| `share-<name>-<id>` | 一時共有。履歴を持たない単発コミットで、予告なく削除される |
+
+`share-*` ブランチは**消えることが前提**。必要なら手元に控えておくこと。
+一度公開したものを消しても、既に取得された分は回収できない。
+
+## 注意
+
+各スキルディレクトリの `README.md` は共有時の自動生成物で、元の store には無い。
+`SKILL.md` が本体。
