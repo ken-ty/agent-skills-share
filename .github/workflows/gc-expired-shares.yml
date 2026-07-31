@@ -1,0 +1,138 @@
+# 期限切れの一時共有ブランチ (`share-<name>-<YYYYMMDD>`) を消す。
+#
+# ─────────────────────────────────────────────────────────────────────
+# この CI が何であって、何でないか — 消す前にここを読むこと
+# ─────────────────────────────────────────────────────────────────────
+#
+# **衛生であって、執行ではない。**
+#
+# ブランチを消しても共有は回収できない。理由は 2 つあり、どちらも直せない:
+#
+#   1. commit SHA を控えた人は `tree/<sha>/` で読み続けられる
+#      (GitHub が unreachable commit をしばらく保持するため)
+#   2. 相手が `npx skills add` で入れた時点で、コピーは相手のもの
+#
+# つまりこの CI が閉じるのは install 経路だけで、消去ではない。
+# **「期限が来れば消えるから」を理由に、見せたくないものをここへ置いてはいけない。**
+# その用途は private リポジトリ + collaborator 招待の領域で、この仕組みの対象外。
+#
+# この CI が存在する理由は「意図した期限を過ぎた公開物が、惰性で残り続けないこと」だけ。
+# 安全装置ではないので、落ちても被害は出ない。だから権限も作りも最小にしてある。
+#
+# ─────────────────────────────────────────────────────────────────────
+# 設計上の決定 (変更するなら理由ごと差し替えること)
+# ─────────────────────────────────────────────────────────────────────
+#
+# * **checkout しない。** 必要なのはブランチ名だけで、リポジトリの中身も、
+#   切り出し元の store も、agent-skills 本体も要らない。
+#   この CI はスキルというものを一切知らなくてよい。
+#
+# * **`GITHUB_TOKEN` だけで完結する。** PAT もシークレットも使わない。
+#   これは置き場を share 側にしたことの見返りで、store 側に置くと
+#   cross-repo になって PAT が要り、かつ「store は share を知らない」
+#   という一方向依存が壊れる。ここは動かさないこと。
+#
+# * **`on: push` は使えない。** 一時共有は orphan ブランチ (`git init`) で、
+#   中身は `<name>/` だけ。`.github/workflows/` が乗っていないので、
+#   push イベントでは起動しない (push の workflow は push された ref 上の
+#   ファイルから読まれる)。`schedule` と `workflow_dispatch` は
+#   デフォルトブランチから走るので、この 2 つだけが使える。
+#
+# * **60 日で自動的に止まりうる。** GitHub は非活動が 60 日続いた public
+#   リポジトリの scheduled workflow を無効化する。このリポジトリは共有した
+#   ときしか push されないので、現実に起きる。飲んでいる:
+#   無効化時にオーナーへ通知が来るし、復旧は `workflow_dispatch` を 1 回
+#   叩くだけで、残るのは自分が公開すると決めたスキル 1 本にすぎない。
+#   PAT を増やしてまで塞ぐ価値は無い。
+#
+# 手順とその背景は store の `share-agent-skill` スキル、
+# 設計は ken-ty/agent-skills の docs/architecture.md にある。
+
+name: gc expired shares
+
+on:
+  schedule:
+    # 毎日 00:17 JST。毎時 0 分は GitHub 側が混んで遅延しやすいので外している。
+    - cron: "17 15 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "消さずに対象だけ出す"
+        type: boolean
+        default: true
+
+# ref の削除に要るのはこれだけ。他は与えない。
+permissions:
+  contents: write
+
+concurrency:
+  group: gc-expired-shares
+  cancel-in-progress: false
+
+jobs:
+  gc:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete branches whose expiry has passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          # schedule では inputs が無いので実削除。手で叩いたときは既定で dry run。
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+        run: |
+          set -euo pipefail
+
+          # 期限は生成側 (agent-skills share) が UTC で作る。ここも UTC で揃える。
+          today=$(date -u +%Y%m%d)
+          deleted=0 kept=0 skipped=0
+
+          {
+            echo "### gc expired shares"
+            echo
+            echo "today (UTC): \`$today\` / dry run: \`$DRY_RUN\`"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # --paginate は必須。既定 30 件で切れると古いものから静かに漏れる。
+          branches=$(gh api --paginate "repos/$REPO/branches" --jq '.[].name')
+
+          while IFS= read -r b; do
+            [ -n "$b" ] || continue
+
+            # デフォルトブランチは絶対に触らない。下の正規表現でも弾かれるが、
+            # CI が消せるものは常に最小にしておく。
+            [ "$b" != "$DEFAULT_BRANCH" ] || continue
+
+            case "$b" in share-*) ;; *) continue ;; esac
+
+            # 末尾の連番 (-2, -3 …) は、手順書側の衝突回避が作る形。
+            # ここを落とすとその手のブランチが永久に残る。
+            if [[ "$b" =~ ^share-.+-([0-9]{8})(-[0-9]+)?$ ]]; then
+              expiry="${BASH_REMATCH[1]}"
+            else
+              # share-* だが日付が読めない。推測で消さず、人間に回す。
+              echo "- \`$b\` — 日付が読めない。命名を確認すること" >> "$GITHUB_STEP_SUMMARY"
+              skipped=$((skipped + 1))
+              continue
+            fi
+
+            # 期限当日は生かす。期限は「その日ごろに消す」という人間向けの意図で、
+            # 何かが強制する締切ではない (生成側のコメント参照)。1 日甘くしておく。
+            if [ "$expiry" -lt "$today" ]; then
+              if [ "$DRY_RUN" = "true" ]; then
+                echo "- \`$b\` — 期限切れ ($expiry)。dry run のため残した" >> "$GITHUB_STEP_SUMMARY"
+              else
+                gh api -X DELETE "repos/$REPO/git/refs/heads/$b"
+                echo "- \`$b\` — 削除した (期限 $expiry)" >> "$GITHUB_STEP_SUMMARY"
+              fi
+              deleted=$((deleted + 1))
+            else
+              kept=$((kept + 1))
+            fi
+          done <<< "$branches"
+
+          {
+            echo
+            echo "対象 $deleted / 期限内 $kept / 判定不能 $skipped"
+          } >> "$GITHUB_STEP_SUMMARY"
