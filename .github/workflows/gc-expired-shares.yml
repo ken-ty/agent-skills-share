@@ -87,12 +87,21 @@ jobs:
           today=$(date -u +%Y%m%d)
           deleted=0 kept=0 skipped=0
 
+          # 判定はログとサマリの両方へ出す。サマリだけだと API から読めず、
+          # 「なぜ残ったのか」(期限内なのか、日付が読めなかったのか) を
+          # 後から確かめられない。
+          say() {
+            echo "$1"
+            echo "$1" >> "$GITHUB_STEP_SUMMARY"
+          }
+
           {
             echo "### gc expired shares"
             echo
             echo "today (UTC): \`$today\` / dry run: \`$DRY_RUN\`"
             echo
           } >> "$GITHUB_STEP_SUMMARY"
+          echo "today (UTC): $today / dry run: $DRY_RUN"
 
           # --paginate は必須。既定 30 件で切れると古いものから静かに漏れる。
           branches=$(gh api --paginate "repos/$REPO/branches" --jq '.[].name')
@@ -112,7 +121,7 @@ jobs:
               expiry="${BASH_REMATCH[1]}"
             else
               # share-* だが日付が読めない。推測で消さず、人間に回す。
-              echo "- \`$b\` — 日付が読めない。命名を確認すること" >> "$GITHUB_STEP_SUMMARY"
+              say "- \`$b\` — 日付が読めない。命名を確認すること"
               skipped=$((skipped + 1))
               continue
             fi
@@ -121,13 +130,15 @@ jobs:
             # 何かが強制する締切ではない (生成側のコメント参照)。1 日甘くしておく。
             if [ "$expiry" -lt "$today" ]; then
               if [ "$DRY_RUN" = "true" ]; then
-                echo "- \`$b\` — 期限切れ ($expiry)。dry run のため残した" >> "$GITHUB_STEP_SUMMARY"
+                say "- \`$b\` — 期限切れ ($expiry)。dry run のため残した"
               else
-                gh api -X DELETE "repos/$REPO/git/refs/heads/$b"
-                echo "- \`$b\` — 削除した (期限 $expiry)" >> "$GITHUB_STEP_SUMMARY"
+                gh api -X DELETE "repos/$REPO/git/refs/heads/$b" >/dev/null
+                say "- \`$b\` — 削除した (期限 $expiry)"
               fi
               deleted=$((deleted + 1))
             else
+              # 残したものもログに出す。無言だと「見ていない」と区別がつかない。
+              say "- \`$b\` — 期限内 ($expiry)。残す"
               kept=$((kept + 1))
             fi
           done <<< "$branches"
@@ -136,3 +147,4 @@ jobs:
             echo
             echo "対象 $deleted / 期限内 $kept / 判定不能 $skipped"
           } >> "$GITHUB_STEP_SUMMARY"
+          echo "対象 $deleted / 期限内 $kept / 判定不能 $skipped"
