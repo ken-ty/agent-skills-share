@@ -1,4 +1,15 @@
-# 期限切れの一時共有ブランチ (`share-<name>-<YYYYMMDD>`) を消す。
+# 期限切れの一時共有ブランチを消す。
+#
+# ブランチ名が期限を持つ。台帳は無い:
+#
+#   share-<name>-<YYYYMMDD>-<HHmm>JST        現行。分まで持つ
+#   share-<name>-<YYYYMMDD>-<HHmm>JST-<n>    同名衝突を避けた場合の連番
+#   share-<name>-<YYYYMMDD>                  旧形式。翌日 00:00 JST を期限として扱う
+#
+# **JST を名前に書くのは意図的。** この CI は UTC のランナーで動くので、
+# 帯の書いていないタイムスタンプは一度どこかで取り違えると、そのまま静かに
+# ずれ続ける。秒は持たない — 「1 日」の共有が何時に消えるか分からない状態を
+# 直すのが目的で、瞬間を狙うためではない。
 #
 # ─────────────────────────────────────────────────────────────────────
 # この CI が何であって、何でないか — 消す前にここを読むこと
@@ -52,8 +63,17 @@ name: gc expired shares
 
 on:
   schedule:
-    # 毎日 00:17 JST。毎時 0 分は GitHub 側が混んで遅延しやすいので外している。
-    - cron: "17 15 * * *"
+    # 6 時間ごと (JST 09:23 / 15:23 / 21:23 / 03:23)。毎時 0 分は GitHub 側が
+    # 混んで遅延しやすいので外している。
+    #
+    # 頻度をこれ以上上げない理由: 掃除は衛生であって執行ではないので、
+    # 精度に共有ランナーを注ぐ意味が薄い。実測で schedule は 1 時間近く遅れ、
+    # 高負荷時はキューごと捨てられる (GitHub 公式の注意書き) 以上、
+    # そこへ不要な実行を足さない。期限のずれを詰めたのは頻度ではなく
+    # ブランチ名を分精度にしたほうで、日付のみ時代の最大 25 時間から
+    # 最大 7 時間程度まで縮んでいる。それ以上要るならポーリングを細かく
+    # するのではなく、share 実行時に dispatch するべき。
+    - cron: "23 */6 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -83,8 +103,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          # 期限は生成側 (agent-skills share) が UTC で作る。ここも UTC で揃える。
-          today=$(date -u +%Y%m%d)
+          now=$(date -u +%s)
           deleted=0 kept=0 skipped=0
 
           # 判定はログとサマリの両方へ出す。サマリだけだと API から読めず、
@@ -95,13 +114,15 @@ jobs:
             echo "$1" >> "$GITHUB_STEP_SUMMARY"
           }
 
+          # ログは JST で出す。ブランチ名が JST なので、UTC で出すと突き合わせに暗算が要る。
+          nowjst=$(date -u -d "@$((now + 32400))" +"%Y-%m-%d %H:%M")
           {
             echo "### gc expired shares"
             echo
-            echo "today (UTC): \`$today\` / dry run: \`$DRY_RUN\`"
+            echo "now: \`$nowjst JST\` / dry run: \`$DRY_RUN\`"
             echo
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "today (UTC): $today / dry run: $DRY_RUN"
+          echo "now: $nowjst JST / dry run: $DRY_RUN"
 
           # --paginate は必須。既定 30 件で切れると古いものから静かに漏れる。
           branches=$(gh api --paginate "repos/$REPO/branches" --jq '.[].name')
@@ -117,28 +138,36 @@ jobs:
 
             # 末尾の連番 (-2, -3 …) は、手順書側の衝突回避が作る形。
             # ここを落とすとその手のブランチが永久に残る。
-            if [[ "$b" =~ ^share-.+-([0-9]{8})(-[0-9]+)?$ ]]; then
-              expiry="${BASH_REMATCH[1]}"
+            if [[ "$b" =~ ^share-.+-([0-9]{8})-([0-9]{4})JST(-[0-9]+)?$ ]]; then
+              # 現行形式。分まで持つので、期限そのもので比較できる。
+              d="${BASH_REMATCH[1]}" t="${BASH_REMATCH[2]}"
+              label="${d:0:4}-${d:4:2}-${d:6:2} ${t:0:2}:${t:2:2} JST"
+              exp=$(date -u -d "${d:0:4}-${d:4:2}-${d:6:2} ${t:0:2}:${t:2:2} +0900" +%s)
+            elif [[ "$b" =~ ^share-.+-([0-9]{8})(-[0-9]+)?$ ]]; then
+              # 旧形式 (日付のみ)。時刻が無いので「その日いっぱいは生かす」と解釈し、
+              # 翌日 00:00 JST を期限にする。分精度に移行する前のブランチ用。
+              d="${BASH_REMATCH[1]}"
+              label="${d:0:4}-${d:4:2}-${d:6:2} (旧形式・日付のみ)"
+              exp=$(date -u -d "${d:0:4}-${d:4:2}-${d:6:2} 00:00 +0900" +%s)
+              exp=$((exp + 86400))
             else
-              # share-* だが日付が読めない。推測で消さず、人間に回す。
-              say "- \`$b\` — 日付が読めない。命名を確認すること"
+              # share-* だが期限が読めない。推測で消さず、人間に回す。
+              say "- \`$b\` — 期限が読めない。命名を確認すること"
               skipped=$((skipped + 1))
               continue
             fi
 
-            # 期限当日は生かす。期限は「その日ごろに消す」という人間向けの意図で、
-            # 何かが強制する締切ではない (生成側のコメント参照)。1 日甘くしておく。
-            if [ "$expiry" -lt "$today" ]; then
+            if [ "$now" -ge "$exp" ]; then
               if [ "$DRY_RUN" = "true" ]; then
-                say "- \`$b\` — 期限切れ ($expiry)。dry run のため残した"
+                say "- \`$b\` — 期限切れ ($label)。dry run のため残した"
               else
                 gh api -X DELETE "repos/$REPO/git/refs/heads/$b" >/dev/null
-                say "- \`$b\` — 削除した (期限 $expiry)"
+                say "- \`$b\` — 削除した (期限 $label)"
               fi
               deleted=$((deleted + 1))
             else
               # 残したものもログに出す。無言だと「見ていない」と区別がつかない。
-              say "- \`$b\` — 期限内 ($expiry)。残す"
+              say "- \`$b\` — 期限内 ($label)。残す"
               kept=$((kept + 1))
             fi
           done <<< "$branches"
